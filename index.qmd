@@ -1,0 +1,583 @@
+---
+title: "Regresión logística binaria con R"
+subtitle: "Actividades para los estudiantes y proyecto aplicado: deserción escolar"
+author: 
+  - name: Aracelly Marin Quintero<br>Luisa Fernanda Acosta Mesa<br>Yenifer Echeverry Rubio<br>Gustavo Andres Gonzalez 
+    affiliation: "Escuela Superior de Administración Pública - ESAP"
+    affiliation-url: "https://www.esap.edu.co/"
+date: today
+lang: es
+title-block-banner: "#98b6ed"
+title-block-banner-color: "#0b1f4d"
+
+format:
+  html:
+    page-layout: full
+    fontsize: 14pt
+    toc: true
+    toc-depth: 3
+    toc-location: right
+    number-sections: true
+    code-fold: true
+    code-summary: "Ver código"
+    theme: cosmo
+    highlight-style: monokai
+    html-math-method: katex
+    smooth-scroll: true
+    link-external-newwindow: true
+    code-overflow: scroll
+    
+    
+editor: visual
+
+knitr:
+  opts_chunk:
+    message: false
+    warning: false
+    fig.align: center
+    fig.width: 6
+    fig.height: 6
+    out.width: "70%"
+---
+
+```{=html}
+<div style="position:absolute; top:10px; right:10px;">
+<img src="Logo_Esap.png" width="180">
+</div>
+```
+
+```{=html}
+<style>
+body{
+  background-color:#FFFFFF;
+  text-align:justify;
+}
+</style>
+```
+
+Docente: Dagoberto Salgado Horta.\
+Asignatura: Big Data e Inteligencia Artificial.
+
+Este informe desarrolla las actividades del numeral 6 del material didáctico de regresión logística binaria del docente. Las actividades 2 y 3 reproducen su ejemplo de retrasos administrativos; la actividad 5 presenta un ejercicio independiente con datos sintéticos de educación pública.
+
+```{r}
+#| label: paquetes
+#| include: false
+paquetes <- c("ggplot2", "car", "ResourceSelection", "pROC", "knitr")
+faltan <- paquetes[!vapply(paquetes, requireNamespace, logical(1), quietly = TRUE)]
+if (length(faltan) > 0) {
+  stop(paste("Instale estos paquetes en la consola antes de renderizar:", paste(faltan, collapse = ", ")))
+}
+library(ggplot2)
+options(width = 100)
+```
+
+# .Actividades para los estudiantes
+
+## .Actividad 1. Comprensión teórica
+
+**¿Por qué la regresión logística binaria es apropiada cuando la variable dependiente tiene dos categorías?**
+
+Porque permite estimar la probabilidad de un resultado con dos alternativas, usualmente codificadas como 0 y 1. La función logística limita las probabilidades al intervalo entre cero y uno. Por ejemplo, permite estudiar si un estudiante abandona o no sus estudios.
+
+**¿Qué diferencia existe entre probabilidad y momios (odds)?**
+
+La probabilidad expresa la posibilidad de que ocurra un evento respecto del total de resultados posibles. Los momios comparan la probabilidad de ocurrencia con la de no ocurrencia:
+
+$$\mathrm{Odds}=\frac{p}{1-p}$$
+
+Si la probabilidad es 0,75, los momios son 3:1; el evento es tres veces tan probable como su ausencia.
+
+**¿Qué representa el logit?**
+
+Es el logaritmo natural de los momios. Transforma una probabilidad comprendida estrictamente entre cero y uno en una escala real que puede modelarse mediante una combinación lineal de predictores.
+
+$$\operatorname{logit}(p)=\log\left(\frac{p}{1-p}\right)=\beta_0+\beta_1X_1+\cdots+\beta_kX_k$$
+
+**¿Cómo se interpreta un OR mayor que 1? ¿Y uno menor que 1?**
+
+Un OR superior a 1 indica que los momios del evento aumentan por cada unidad adicional del predictor; un OR inferior a 1 indica que disminuyen. Un OR igual a 1 indica ausencia de cambio en los momios. Se interpretan manteniendo constantes las demás variables.
+
+**¿Por qué no es correcto interpretar un OR como un cambio directo en puntos porcentuales de probabilidad?**
+
+Porque el OR es un multiplicador de los momios, no de la probabilidad. El cambio en probabilidad depende del riesgo inicial y de los demás predictores. Por ejemplo, un OR de 2 duplica los momios, pero no necesariamente duplica la probabilidad.
+
+## .Actividad 2. Interpretación de resultados
+
+Se reproduce la base simulada del docente y su modelo original. Se utiliza la misma semilla, tamaño muestral y procedimiento de generación para responder las preguntas con los resultados del ejemplo de la guía.
+
+```{r}
+#| label: base-docente
+set.seed(2026)
+n <- 1200
+datos <- data.frame(
+  complejidad = sample(1:5, n, replace = TRUE),
+  carga_trabajo = round(runif(n, 10, 100), 1),
+  funcionarios = sample(2:15, n, replace = TRUE),
+  digitalizacion = round(runif(n, 0, 100), 1),
+  documentos_incompletos = rbinom(n, 1, 0.25),
+  capacitacion = round(runif(n, 0, 40), 1)
+)
+eta <- -2.3 + 0.38 * datos$complejidad +
+  0.025 * datos$carga_trabajo - 0.10 * datos$funcionarios -
+  0.018 * datos$digitalizacion + 0.95 * datos$documentos_incompletos -
+  0.025 * datos$capacitacion
+p_retraso <- 1 / (1 + exp(-eta))
+datos$retraso <- rbinom(n, size = 1, prob = p_retraso)
+datos$retraso_factor <- factor(datos$retraso, levels = c(0, 1), labels = c("No", "Si"))
+head(datos)
+```
+
+```{r}
+#| label: modelo-docente
+modelo <- glm(
+  retraso ~ complejidad + carga_trabajo + funcionarios +
+    digitalizacion + documentos_incompletos + capacitacion,
+  data = datos, family = binomial(link = "logit")
+)
+summary(modelo)
+```
+
+```{r}
+#| label: or-docente
+IC_OR <- exp(confint(modelo))
+tabla_OR <- data.frame(
+  Variable = names(coef(modelo)),
+  Coeficiente = coef(modelo), OR = exp(coef(modelo)),
+  LI_95 = IC_OR[, 1], LS_95 = IC_OR[, 2],
+  Valor_p = summary(modelo)$coefficients[, 4], row.names = NULL
+)
+tabla_OR_mostrar <- tabla_OR
+tabla_OR_mostrar$Valor_p <- formatC(tabla_OR$Valor_p, format = "e", digits = 3)
+knitr::kable(tabla_OR_mostrar, digits = 5)
+```
+
+**¿Qué variables tienen coeficientes positivos?**
+
+`r paste(tabla_OR$Variable[tabla_OR$Coeficiente > 0 & tabla_OR$Variable != "(Intercept)"], collapse = ", ")`. Estos predictores se asocian con mayores momios de retraso, manteniendo constantes los demás factores.
+
+**¿Qué variables tienen coeficientes negativos?**
+
+`r paste(tabla_OR$Variable[tabla_OR$Coeficiente < 0 & tabla_OR$Variable != "(Intercept)"], collapse = ", ")`. Su incremento se asocia con menores momios de retraso, controlando los otros predictores.
+
+**¿Cuáles coeficientes presentan evidencia estadística al nivel del 5 %?**
+
+Los coeficientes con valor p inferior a 0,05 corresponden a: `r paste(tabla_OR$Variable[tabla_OR$Valor_p < .05], collapse = ", ")`. Bajo los supuestos del modelo, existe evidencia estadística contra la hipótesis de que dichos coeficientes son cero.
+
+**Interprete el OR de documentos_incompletos.**
+
+El OR es `r round(exp(coef(modelo)["documentos_incompletos"]), 3)`. Los trámites con documentación incompleta tienen aproximadamente ese múltiplo de los momios de retraso de los trámites con documentación completa, manteniendo las demás variables constantes. Esto no significa que la probabilidad se multiplique por ese mismo número.
+
+**Interprete el OR de digitalizacion, teniendo en cuenta que se mide en puntos porcentuales.**
+
+El OR es `r round(exp(coef(modelo)["digitalizacion"]), 4)`. Por cada punto porcentual adicional de digitalización, los momios de retraso disminuyen aproximadamente un `r round(100*(1-exp(coef(modelo)["digitalizacion"])), 2)` %, manteniendo constantes los demás predictores.
+
+**¿Puede concluirse que una variable causa el retraso? Justifique.**
+
+No. El modelo identifica asociaciones condicionadas a las variables incluidas, pero no establece causalidad. Además, la base fue simulada con fines didácticos; no constituye evidencia empírica sobre una entidad pública real.
+
+## .Actividad 3. Cambio del umbral de clasificación
+
+Se reproduce la separación estratificada del docente: aproximadamente 70 % para entrenamiento y 30 % para prueba. El modelo se estima nuevamente con los datos de entrenamiento y se evalúa sobre las observaciones reservadas.
+
+```{r}
+#| label: particion-docente
+set.seed(123)
+indices_entrenamiento <- unlist(lapply(split(seq_len(nrow(datos)), datos$retraso), function(ind) {
+  sample(ind, size = floor(0.70 * length(ind)))
+}))
+entrenamiento <- datos[indices_entrenamiento, ]
+prueba <- datos[-indices_entrenamiento, ]
+modelo_train <- glm(
+  retraso ~ complejidad + carga_trabajo + funcionarios +
+    digitalizacion + documentos_incompletos + capacitacion,
+  data = entrenamiento, family = binomial(link = "logit")
+)
+prob_prueba <- predict(modelo_train, newdata = prueba, type = "response")
+```
+
+```{r}
+#| label: funciones-evaluacion
+matriz_confusion <- function(real, pred) {
+  table(Observado = factor(real, levels = c(0, 1)),
+        Predicho = factor(pred, levels = c(0, 1)))
+}
+div_segura <- function(a, b) if (b == 0) NA_real_ else a / b
+calcular_metricas <- function(m) {
+  VP <- m["1", "1"]; VN <- m["0", "0"]
+  FP <- m["0", "1"]; FN <- m["1", "0"]
+  c(Exactitud = div_segura(VP + VN, sum(m)),
+    Precision = div_segura(VP, VP + FP),
+    Sensibilidad = div_segura(VP, VP + FN),
+    Especificidad = div_segura(VN, VN + FP),
+    F1 = div_segura(2 * VP, 2 * VP + FP + FN))
+}
+pred_040 <- ifelse(prob_prueba >= 0.40, 1, 0)
+pred_050 <- ifelse(prob_prueba >= 0.50, 1, 0)
+pred_060 <- ifelse(prob_prueba >= 0.60, 1, 0)
+m040 <- matriz_confusion(prueba$retraso, pred_040)
+m050 <- matriz_confusion(prueba$retraso, pred_050)
+m060 <- matriz_confusion(prueba$retraso, pred_060)
+```
+
+### .Umbral de 0,40
+
+```{r}
+m040
+```
+
+### .Umbral de 0,50 (referencia)
+
+```{r}
+m050
+```
+
+### .Umbral de 0,60
+
+```{r}
+m060
+```
+
+### .Comparación de resultados
+
+```{r}
+comparacion <- data.frame(
+  Umbral = c(0.40, 0.50, 0.60),
+  rbind(calcular_metricas(m040), calcular_metricas(m050), calcular_metricas(m060)),
+  Falsos_positivos = c(m040["0", "1"], m050["0", "1"], m060["0", "1"]),
+  Falsos_negativos = c(m040["1", "0"], m050["1", "0"], m060["1", "0"])
+)
+knitr::kable(comparacion, digits = 3)
+```
+
+```{r}
+#| fig-cap: "Sensibilidad y especificidad según el umbral de clasificación."
+comparacion_graf <- rbind(
+  data.frame(Umbral = comparacion$Umbral, Metrica = "Sensibilidad", Valor = comparacion$Sensibilidad),
+  data.frame(Umbral = comparacion$Umbral, Metrica = "Especificidad", Valor = comparacion$Especificidad)
+)
+ggplot(comparacion_graf, aes(Umbral, Valor, color = Metrica)) +
+  geom_line(linewidth = 1) + geom_point(size = 3) +
+  scale_x_continuous(breaks = c(.4, .5, .6)) +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(title = "Comparación de umbrales", x = "Umbral", y = "Valor", color = "Métrica") + theme_minimal()
+```
+
+**1. ¿Qué ocurre con la sensibilidad al disminuir el umbral?**
+
+Al pasar de 0,60 a 0,40 la sensibilidad pasa de `r round(100*comparacion$Sensibilidad[3], 2)` % a `r round(100*comparacion$Sensibilidad[1], 2)` %. Un umbral menor permite identificar más casos potenciales de retraso o mantener los ya detectados.
+
+**2. ¿Qué ocurre con la cantidad de falsos positivos?**
+
+Al disminuir el umbral de 0,60 a 0,40, los falsos positivos pasan de `r m060["0","1"]` a `r m040["0","1"]`. Se aceptan más alertas y se puede aumentar la carga de revisión administrativa.
+
+**3. ¿Qué umbral recomendaría si la entidad desea detectar la mayor cantidad posible de retrasos? Explique los costos de esa decisión.**
+
+Entre los tres umbrales estudiados, se propone 0,40 porque favorece la sensibilidad frente a los cortes superiores. La entidad tendría que destinar capacidad para revisar alertas adicionales que pueden ser incorrectas. Antes de adoptar el umbral de manera institucional, se debe validar con datos independientes y considerar los costos de ambos tipos de error.
+
+## .Actividad 4. Nuevo problema de clasificación
+
+Una secretaría municipal desea estimar si una solicitud ciudadana requerirá una revisión especializada (Sí/No).
+
+| Elemento | Propuesta |
+|------------------------------------|------------------------------------|
+| Variable dependiente | `revision_especializada`: 1 = requiere revisión; 0 = no requiere revisión. |
+| Unidad de análisis | Una solicitud ciudadana radicada. |
+| Fuente institucional | Registro de radicación y seguimiento de solicitudes de la secretaría municipal, con datos anonimizados. |
+
+**Cinco variables explicativas**
+
+| Variable | Definición y justificación |
+|------------------------------------|------------------------------------|
+| `numero_anexos` | Cantidad de anexos presentados; puede reflejar la extensión de la documentación. |
+| `dependencias_involucradas` | Número de áreas que deben intervenir; puede aumentar la necesidad de coordinación técnica. |
+| `requiere_concepto_juridico` | 1 = sí; 0 = no, según una regla preliminar de recepción; identifica posibles necesidades de análisis normativo. |
+| `antecedentes_relacionados` | Cantidad de solicitudes previas vinculadas al asunto; indica necesidad de consulta de antecedentes. |
+| `complejidad_inicial` | Escala de 1 a 5 asignada con criterios objetivos al radicar; aproxima la dificultad inicial del asunto. |
+
+**Consecuencias de los errores.** Un falso positivo puede ocasionar una revisión innecesaria y consumir recursos de especialistas. Un falso negativo puede dejar una solicitud sin el análisis técnico requerido, retrasando la respuesta o afectando su calidad.
+
+**Métrica prioritaria.** Se propone la sensibilidad para reconocer la mayor cantidad posible de solicitudes que necesitan revisión especializada, sin dejar de vigilar la precisión y la disponibilidad del personal. La propuesta no utiliza información personal real.
+
+## .Actividad 5. Proyecto aplicado
+
+### .Descripción del problema público y pregunta de investigación
+
+**Título:** Factores asociados con la deserción escolar en instituciones educativas públicas municipales.
+
+**Entidad de referencia:** Secretaría de Educación de un municipio hipotético colombiano.
+
+La permanencia escolar constituye un desafío de la administración pública territorial. Las dificultades de transporte, el ausentismo, el desempeño académico y la falta de acompañamiento pueden relacionarse con la interrupción de los estudios. Este ejercicio plantea una herramienta pedagógica para orientar acciones preventivas, como apoyos de transporte, tutorías y seguimiento de estudiantes.
+
+**Pregunta de investigación:** ¿Qué características académicas y de acceso al servicio educativo se asocian con la probabilidad de deserción escolar durante el siguiente periodo académico?
+
+### .Objetivo general
+
+Estimar, mediante un modelo de regresión logística binaria en R, la probabilidad de deserción escolar e identificar factores asociados con este resultado, con el propósito de orientar estrategias preventivas de permanencia educativa.
+
+### .Variable dependiente y codificación
+
+La unidad de análisis es un estudiante matriculado al inicio del periodo de seguimiento. La variable `desercion` representa la interrupción de sus estudios durante el periodo posterior a la medición de los predictores, sin contar traslados como abandono.
+
+- 1 = el estudiante presenta deserción escolar.
+- 0 = el estudiante permanece en el sistema educativo.
+
+### .Variables explicativas y justificación
+
+| Variable | Tipo y unidad | Justificación |
+|------------------------|------------------------|------------------------|
+| `inasistencias` | Numérica discreta, días (0–25) | El ausentismo previo puede indicar dificultades de permanencia. |
+| `promedio` | Numérica, escala de 1 a 5 | El desempeño previo puede revelar necesidades de apoyo académico. |
+| `distancia_km` | Numérica, kilómetros (0,5–20) | Una mayor distancia puede dificultar el acceso a clases. |
+| `apoyo_transporte` | Binaria: 1 = sí; 0 = no | El apoyo de movilidad puede reducir barreras de acceso. |
+| `horas_tutoria` | Numérica, horas (0–20) | El acompañamiento académico puede contribuir a la permanencia. |
+| `conectividad` | Binaria: 1 = dispone de acceso; 0 = no | El acceso a internet puede facilitar actividades de aprendizaje. |
+
+Todas las variables explicativas se entienden como medidas previas al periodo en el que se observa la deserción. No se emplean datos que revelen de antemano el resultado.
+
+### .Fuente de datos y controles de calidad
+
+La base contiene 500 registros sintéticos generados mediante R. No procede de SIMAT ni de registros reales de estudiantes. En una aplicación institucional, los registros de matrícula, asistencia, evaluación y apoyos educativos podrían ser fuentes potenciales, previa autorización y tratamiento adecuado de la información.
+
+#### .Generación de la base de datos
+
+```{r}
+#| label: base-escolar
+set.seed(729)
+n_escolar <- 500
+escolar <- data.frame(
+  id = seq_len(n_escolar),
+  inasistencias = sample(0:25, n_escolar, replace = TRUE),
+  promedio = round(runif(n_escolar, 1.5, 5), 2),
+  distancia_km = round(runif(n_escolar, 0.5, 20), 1),
+  apoyo_transporte = rbinom(n_escolar, 1, 0.45),
+  horas_tutoria = round(runif(n_escolar, 0, 20), 1),
+  conectividad = rbinom(n_escolar, 1, 0.65)
+)
+eta_escolar <- -0.15 + 0.095 * escolar$inasistencias -
+  0.65 * escolar$promedio + 0.075 * escolar$distancia_km -
+  0.65 * escolar$apoyo_transporte - 0.065 * escolar$horas_tutoria -
+  0.45 * escolar$conectividad
+escolar$desercion <- rbinom(n_escolar, 1, plogis(eta_escolar))
+escolar$desercion_factor <- factor(escolar$desercion, levels = c(0, 1), labels = c("No", "Si"))
+write.csv(escolar, "base_desercion_escolar.csv", row.names = FALSE, fileEncoding = "UTF-8")
+head(escolar)
+```
+
+#### .Controles de calidad
+
+```{r}
+#| label: control-calidad
+control <- data.frame(
+  Control = c("Registros", "Valores faltantes", "Identificadores duplicados", "Registros fuera de rango"),
+  Resultado = c(nrow(escolar), sum(is.na(escolar)), sum(duplicated(escolar$id)),
+    sum(!with(escolar, inasistencias %in% 0:25 & promedio >= 1 & promedio <= 5 &
+      distancia_km >= 0.5 & distancia_km <= 20 & apoyo_transporte %in% 0:1 &
+      horas_tutoria >= 0 & horas_tutoria <= 20 & conectividad %in% 0:1 & desercion %in% 0:1)))
+)
+knitr::kable(control)
+stopifnot(!anyNA(escolar), !anyDuplicated(escolar$id), control$Resultado[4] == 0,
+          length(unique(escolar$desercion)) == 2)
+```
+
+#### .Exploración de los datos
+
+```{r}
+str(escolar)
+summary(escolar)
+```
+
+```{r}
+table(escolar$desercion_factor)
+round(100 * prop.table(table(escolar$desercion_factor)), 2)
+```
+
+```{r}
+#| fig-cap: "Frecuencia de estudiantes según deserción simulada."
+ggplot(escolar, aes(x = desercion_factor, fill = desercion_factor)) +
+  geom_bar() + labs(title = "Estudiantes según presencia de deserción", x = "Deserción escolar", y = "Frecuencia") +
+  theme_minimal() + theme(legend.position = "none")
+```
+
+En la base simulada se observan `r sum(escolar$desercion == 1)` casos de deserción (`r round(mean(escolar$desercion)*100, 2)` %) y `r sum(escolar$desercion == 0)` casos de permanencia. Estas frecuencias describen únicamente la simulación y no una tasa real del municipio.
+
+### .Estimación del modelo en R
+
+```{r}
+#| label: modelo-escolar
+modelo_escolar <- glm(desercion ~ inasistencias + promedio + distancia_km +
+  apoyo_transporte + horas_tutoria + conectividad,
+  data = escolar, family = binomial(link = "logit"))
+summary(modelo_escolar)
+```
+
+El modelo usa la familia binomial con enlace logit. Los coeficientes representan asociaciones con el logaritmo de los momios de deserción. El ajuste sobre toda la base es descriptivo; la evaluación predictiva se realizará con un conjunto independiente de prueba.
+
+### .Interpretación de coeficientes y odds ratios
+
+```{r}
+#| label: or-escolar
+ic_escolar <- exp(confint(modelo_escolar))
+tabla_escolar <- data.frame(
+  Variable = names(coef(modelo_escolar)), Coeficiente = coef(modelo_escolar),
+  OR = exp(coef(modelo_escolar)), LI_95 = ic_escolar[, 1], LS_95 = ic_escolar[, 2],
+  Valor_p = summary(modelo_escolar)$coefficients[, 4], row.names = NULL
+)
+tabla_escolar_mostrar <- tabla_escolar
+tabla_escolar_mostrar$Valor_p <- formatC(tabla_escolar$Valor_p, format = "e", digits = 3)
+knitr::kable(tabla_escolar_mostrar, digits = 4)
+```
+
+```{r}
+#| label: interpretacion-or
+or_pred <- subset(tabla_escolar, Variable != "(Intercept)")
+unidades <- c(inasistencias = "Por cada día adicional de inasistencia", promedio = "Por cada punto adicional de promedio", distancia_km = "Por cada kilómetro adicional", apoyo_transporte = "Con apoyo de transporte frente a sin apoyo", horas_tutoria = "Por cada hora adicional de tutoría", conectividad = "Con conectividad frente a sin conectividad")
+interpretaciones <- data.frame(
+  Variable = or_pred$Variable,
+  Interpretacion = paste0(unidades[or_pred$Variable], ": los momios estimados ",
+    ifelse(or_pred$OR >= 1, "aumentan ", "disminuyen "),
+    round(abs(or_pred$OR - 1)*100, 2), " %, manteniendo constantes los demás predictores."),
+  Evidencia_5_por_ciento = ifelse(or_pred$Valor_p < .05, "Sí", "No")
+)
+knitr::kable(interpretaciones, row.names = FALSE)
+```
+
+Los predictores con evidencia estadística al 5 % son: `r if (any(or_pred$Valor_p < .05)) paste(or_pred$Variable[or_pred$Valor_p < .05], collapse = ", ") else "ninguno"`. La falta de significancia no demuestra ausencia de relación; los resultados dependen de la muestra simulada. Los porcentajes se refieren a cambios en momios, no a puntos porcentuales de probabilidad.
+
+#### .Probabilidades estimadas
+
+```{r}
+escolar$probabilidad <- predict(modelo_escolar, newdata = escolar, type = "response")
+head(escolar[, c("desercion", "probabilidad")])
+```
+
+```{r}
+#| fig-cap: "Distribución de probabilidades estimadas según el resultado observado."
+ggplot(escolar, aes(x = probabilidad, fill = desercion_factor)) +
+  geom_histogram(bins = 25, alpha = .65, position = "identity") +
+  labs(title = "Probabilidades estimadas de deserción escolar", x = "Probabilidad estimada", y = "Frecuencia", fill = "Deserción observada") + theme_minimal()
+```
+
+### .Evaluación con matriz de confusión y métricas
+
+#### .Clasificación descriptiva con umbral 0,50
+
+```{r}
+pred_descriptiva <- ifelse(escolar$probabilidad >= 0.50, 1, 0)
+matriz_confusion(escolar$desercion, pred_descriptiva)
+```
+
+Esta primera clasificación se calcula sobre la base utilizada para ajustar el modelo descriptivo. Por ello, no debe considerarse una evaluación independiente del desempeño. Para evaluar el modelo en observaciones no utilizadas para su ajuste, se realiza la siguiente partición.
+
+#### .Separación entre entrenamiento y prueba
+
+```{r}
+set.seed(321)
+ind_escolar <- unlist(lapply(split(seq_len(nrow(escolar)), escolar$desercion), function(ind) {
+  sample(ind, size = floor(.70 * length(ind)))
+}))
+train_escolar <- escolar[ind_escolar, ]
+test_escolar <- escolar[-ind_escolar, ]
+prop.table(table(train_escolar$desercion))
+prop.table(table(test_escolar$desercion))
+```
+
+```{r}
+modelo_escolar_train <- glm(desercion ~ inasistencias + promedio + distancia_km +
+  apoyo_transporte + horas_tutoria + conectividad,
+  data = train_escolar, family = binomial(link = "logit"))
+summary(modelo_escolar_train)
+```
+
+Se usan `r nrow(train_escolar)` observaciones para entrenar y `r nrow(test_escolar)` para evaluar. El modelo de entrenamiento incluye exclusivamente los seis predictores definidos; el identificador y las probabilidades calculadas en la sección descriptiva no son predictores.
+
+#### .Predicción y matriz de confusión con umbral 0,50
+
+```{r}
+prob_escolar <- predict(modelo_escolar_train, newdata = test_escolar, type = "response")
+pred_escolar <- ifelse(prob_escolar >= .50, 1, 0)
+matriz_escolar <- matriz_confusion(test_escolar$desercion, pred_escolar)
+matriz_escolar
+```
+
+- Verdaderos negativos: `r matriz_escolar["0","0"]` estudiantes que permanecieron y fueron clasificados correctamente.
+- Verdaderos positivos: `r matriz_escolar["1","1"]` casos de deserción detectados correctamente.
+- Falsos positivos: `r matriz_escolar["0","1"]` estudiantes que permanecieron, aunque el modelo emitió una alerta.
+- Falsos negativos: `r matriz_escolar["1","0"]` casos de deserción no detectados.
+
+#### .Métricas de evaluación
+
+```{r}
+met_escolar <- calcular_metricas(matriz_escolar)
+knitr::kable(data.frame(Indicador = names(met_escolar), Valor = unname(met_escolar)), digits = 3)
+```
+
+La exactitud es `r round(100*met_escolar["Exactitud"], 2)` %; la sensibilidad es `r round(100*met_escolar["Sensibilidad"], 2)` % y la especificidad es `r round(100*met_escolar["Especificidad"], 2)` %. La precisión es la proporción de alertas correctas y F1 resume el equilibrio entre precisión y sensibilidad. En el contexto educativo, conviene considerar especialmente la sensibilidad para no omitir estudiantes que podrían necesitar acompañamiento.
+
+#### .Curva ROC y AUC
+
+```{r}
+roc_escolar <- pROC::roc(response = test_escolar$desercion, predictor = prob_escolar,
+  levels = c(0, 1), direction = "<", quiet = TRUE)
+plot(roc_escolar, col = "blue", main = "Curva ROC - Deserción escolar")
+```
+
+```{r}
+auc_escolar <- as.numeric(pROC::auc(roc_escolar))
+pROC::auc(roc_escolar)
+```
+
+El AUC es `r round(auc_escolar, 4)`. `r if (auc_escolar >= .8) "La discriminación observada es relativamente alta en esta muestra." else if (auc_escolar >= .7) "La discriminación observada es moderada en esta muestra." else if (auc_escolar > .5) "El modelo discrimina por encima del azar, aunque con capacidad limitada." else "No se observa una discriminación superior al azar en esta muestra."` El AUC no garantiza que las probabilidades estén bien calibradas ni demuestra utilidad en instituciones reales.
+
+#### .Diagnóstico de multicolinealidad
+
+```{r}
+vif_escolar <- car::vif(modelo_escolar_train)
+vif_escolar
+```
+
+El mayor VIF es `r round(max(vif_escolar), 3)`. `r if (max(vif_escolar) < 5) "Los valores no sugieren multicolinealidad elevada según el criterio orientativo de 5." else "Conviene investigar la posible redundancia entre los predictores."` Este diagnóstico no sustituye la revisión de otros supuestos.
+
+#### .Prueba de Hosmer-Lemeshow
+
+```{r}
+hl_escolar <- ResourceSelection::hoslem.test(test_escolar$desercion, prob_escolar, g = 10)
+hl_escolar
+```
+
+El valor p es `r round(hl_escolar$p.value, 4)`. `r if (hl_escolar$p.value < .05) "Al nivel del 5 %, se observa evidencia de falta de ajuste según esta prueba agrupada." else "Al nivel del 5 %, no se detecta evidencia suficiente de falta de ajuste según esta prueba agrupada."` Esto no demuestra que el modelo sea perfecto; la prueba depende del tamaño muestral y de los grupos de riesgo.
+
+#### .Predicción de nuevos casos hipotéticos
+
+```{r}
+nuevos_escolares <- data.frame(
+  inasistencias = c(23, 2, 13), promedio = c(2.0, 4.7, 3.1),
+  distancia_km = c(18, 1.5, 9), apoyo_transporte = c(0, 1, 0),
+  horas_tutoria = c(1, 17, 8), conectividad = c(0, 1, 1)
+)
+nuevos_escolares$probabilidad_desercion <- predict(modelo_escolar_train,
+  newdata = nuevos_escolares, type = "response")
+nuevos_escolares$clasificacion <- ifelse(nuevos_escolares$probabilidad_desercion >= .5,
+  "Alerta preventiva", "Sin alerta según el umbral")
+knitr::kable(nuevos_escolares, digits = 3)
+```
+
+Los casos representan perfiles ficticios. Una alerta puede motivar una revisión de las necesidades del estudiante, pero no debe considerarse un diagnóstico definitivo.
+
+### .Riesgos de privacidad, sesgo y uso inadecuado
+
+La información educativa puede involucrar a menores de edad. En una implementación real se requeriría una finalidad legítima y definida, acceso restringido, minimización de datos, anonimización para informes y protección de los registros. No se deben publicar datos personales en GitHub.
+
+Las barreras de transporte y conectividad pueden reflejar desigualdades territoriales. El modelo no debe utilizarse para estigmatizar, sancionar, excluir o negar matrícula a un estudiante. Debe analizarse si los errores afectan de forma desigual a distintas instituciones y zonas, con supervisión humana y mecanismos de revisión.
+
+En este ejercicio los datos son sintéticos y las relaciones fueron incorporadas deliberadamente al proceso de simulación. Por tanto, no se pueden atribuir efectos causales a las variables ni generalizar los indicadores a una secretaría real.
+
+### .Recomendaciones para la gestión pública
+
+Se propone utilizar un modelo de este tipo únicamente como apoyo preventivo para identificar posibles necesidades de tutoría, movilidad y acompañamiento. Las alertas deben ser revisadas por personal educativo competente antes de adoptar medidas.
+
+Antes de cualquier implementación, la secretaría tendría que validar el modelo en registros autorizados e independientes, verificar la calibración y la equidad entre instituciones, ajustar el umbral según la capacidad de atención y evaluar periódicamente los resultados. Los recursos de apoyo deben asignarse mediante criterios transparentes y no exclusivamente por una predicción estadística.
+
+### .Conclusión del proyecto
+
+La regresión logística binaria permite estudiar asociaciones entre factores educativos y un resultado de dos categorías. En el ejercicio, el modelo genera probabilidades y permite comparar sus clasificaciones con los resultados simulados. La evaluación fuera de muestra y el análisis de errores son indispensables para valorar su desempeño. Su finalidad es didáctica y no constituye evidencia de riesgo real de deserción de estudiantes de un municipio específico.
